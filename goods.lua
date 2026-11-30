@@ -1,6 +1,4 @@
 
--- int[3][25]
-local addr_StartGoods = core.AOBScan("00 00 00 00 00 00 00 00 64 00 00 00 00 00 00 00 32 00 00 00 00 00 00 00 00 00 00 00 00 00 00 00 00 00 00 00 00 00 00 00 3C 00 00 00 00 00 00 00 00 00 00 00 00 00 00 00 00 00 00 00 00 00 00 00 00 00 00 00 00 00 00 00 00 00 00 00 00 00 00 00 00 00 00 00 00 00 00 00 00 00 00 00 00 00 00 00 00 00 00 00 00 00 00 00 00 00 00 00 64 00 00 00 00 00 00 00 32 00 00 00 00 00 00 00 00 00 00 00 00 00 00 00 00 00 00 00 00 00 00 00 3C 00 00 00 00 00 00 00 00 00 00 00 00 00 00 00 00 00 00 00 00 00 00 00 00 00 00 00 00 00 00 00 00 00 00 00 00 00 00 00 00 00 00 00 00 00 00 00 00 00 00 00 00 00 00 00 00 00 00 00 00 00 00 00 00 00 00 00 96 00 00 00 14 00 00 00 96 00 00 00 00 00 00 00 19 00 00 00 30 00 00 00 00 00 00 00 19 00 00 00 C8 00 00 00 00 00 00 00 00 00 00 00 00 00 00 00 0A 00 00 00 00 00 00 00 00 00 00 00 00 00 00 00 00 00 00 00 00 00 00 00 00 00 00 00 00 00 00 00 00 00 00 00 00 00 00 00 00 00 00 00")
 local StartGoods_size = 4 * 3 * 25
 
 local GAME_MODE_INDEX = {
@@ -73,18 +71,26 @@ local IntegerArrayMarshal = {
   end
 }
 
+local addr_StartGoods, vanillaStartGoods
 local StartGoodsMarshal = {}
-for k, v in pairs(GAME_MODE_INDEX) do
-  StartGoodsMarshal[k] = IntegerArrayMarshal.new(addr_StartGoods + (4*25*v), translateResourceKey)
+
+local function bindGoods()
+  if addr_StartGoods then return true end
+  -- The game copies 25 goods from its 100-byte mode rows.
+  local ok, site = pcall(core.AOBScan,
+    "8D B1 ? ? ? ? B9 19 00 00 00 BF ? ? ? ? F3 A5 89 15 ? ? ? ?")
+  local address = ok and core.readInteger(site + 2) + 100
+  if not address or not core.matchesAOB("00 00 00 00 00 00 00 00 64 00 00 00 00 00 00 00 32 00 00 00", address) then
+    log(ERROR, "Start Resources goods are off: " .. (ok and "unexpected goods table layout" or "not found"))
+    return false
+  end
+  vanillaStartGoods = core.readBytes(address, StartGoods_size)
+  for mode, index in pairs(GAME_MODE_INDEX) do
+    StartGoodsMarshal[mode] = IntegerArrayMarshal.new(address + 4 * 25 * index, translateResourceKey)
+  end
+  addr_StartGoods = address
+  return true
 end
-
-local vanillaStartGoods = core.readBytes(addr_StartGoods, StartGoods_size)
-
---[[
-
-
-
---]]
 
 local balance = {
   majorHumanAdvantage = 0,
@@ -99,94 +105,101 @@ local playerTypes =  {
   computer = 1,
 }
 
--- int[3][5][2]
-local addr_StartGold = core.AOBScan("40 1F 00 00 D0 07 00 00 A0 0F 00 00 D0 07 00 00 D0 07 00 00 D0 07 00 00 D0 07 00 00 A0 0F 00 00 D0 07 00 00 40 1F 00 00 40 1F 00 00 D0 07 00 00 A0 0F 00 00 D0 07 00 00 D0 07 00 00 D0 07 00 00 D0 07 00 00 A0 0F 00 00 D0 07 00 00 40 1F 00 00 40 9C 00 00 B8 0B 00 00 20 4E 00 00 58 1B 00 00 10 27 00 00 10 27 00 00 58 1B 00 00 20 4E 00 00 B8 0B 00 00 40 9C 00 00")
+local addr_StartGold
 local StartGoldMarshal = {}
 
-for gamemode, gamemodeindex in pairs(GAME_MODE_INDEX) do
-  StartGoldMarshal[gamemode] = {}
-  local gamemodeOffset = 4 * gamemodeindex * 5 * 2
-  for balancelevel, balancelevelindex in pairs(balance) do
-    StartGoldMarshal[gamemode][balancelevel] = {}
-    local balanceOffset = 4 * balancelevelindex * 2
-    local offset = addr_StartGold + gamemodeOffset + balanceOffset
-    StartGoldMarshal[gamemode][balancelevel] = IntegerArrayMarshal.new(offset, function(k) 
-
-      k = playerTypes[k]
-      if k == nil then
-        log(WARNING, "[startGoods] Invalid player type key: " .. tostring(k))
-      end
-
-      return k
-    end)
+local function bindGold()
+  if addr_StartGold then return true end
+  -- The paired loads use an eight-byte row for human and computer gold.
+  local ok, site = pcall(core.AOBScan,
+    "8B 04 D5 ? ? ? ? EB 20 39 3C 9D ? ? ? ? 74 20 A1 ? ? ? ? 8B 15 ? ? ? ? 8D 14 82 03 D0 8B 04 D5 ? ? ? ? 0F AF C1")
+  local address = ok and core.readInteger(site + 3) + 48
+  if not address or core.readInteger(site + 37) ~= address - 44
+    or not core.matchesAOB("40 1F 00 00 D0 07 00 00 A0 0F 00 00 D0 07 00 00", address) then
+    log(ERROR, "Start Resources gold is off: " .. (ok and "unexpected gold table layout" or "not found"))
+    return false
   end
-  
+  for mode, modeIndex in pairs(GAME_MODE_INDEX) do
+    StartGoldMarshal[mode] = {}
+    for level, levelIndex in pairs(balance) do
+      StartGoldMarshal[mode][level] = IntegerArrayMarshal.new(
+        address + 4 * (modeIndex * 5 + levelIndex) * 2, function(key) return playerTypes[key] end)
+    end
+  end
+  addr_StartGold = address
+  return true
+end
+
+local function isTable(value, field)
+  if type(value) == "table" then return true end
+  log(ERROR, "Start Resources " .. field .. " must be a table.")
+  return false
+end
+
+local function isCount(value, field)
+  if type(value) ~= "number" then
+    log(ERROR, "Start Resources " .. field .. " must be a number.")
+  elseif not math.tointeger(value) or value < 0 or value > 1000000 then
+    log(WARNING, "Invalid Start Resources " .. field .. "; keeping the game value.")
+  else
+    return true
+  end
+  return false
 end
 
 return {
   setStartGoods = function(startGoods)
+    if not isTable(startGoods, "goods") or not bindGoods() then return end
     for gamemode, goods in pairs(startGoods) do
-      if StartGoodsMarshal[gamemode] ~= nil then
+      if StartGoodsMarshal[gamemode] == nil then
+        log(WARNING, tostring(gamemode) .. " is not a valid goods game mode")
+      elseif isTable(goods, "goods mode") then
         for goodname, count in pairs(goods) do
-          if StartingResource[goodname] ~= nil then
-              if tonumber(count) ~= nil then
-                log(2, "[startGoods] Setting: " .. tostring(gamemode) .. " "  .. tostring(goodname) .. " value: " .. tostring(count))
-                StartGoodsMarshal[gamemode][goodname] = count
-              else
-                log(WARNING, string.format("%s is not a valid good count: %s.%s", count, gamemode, goodname))
-              end
-          else
-            log(WARNING, string.format("%s is not a valid goodname: %s.%s", goodname, gamemode, goodname))
+          if StartingResource[goodname] == nil then
+            log(WARNING, tostring(goodname) .. " is not a valid goods name")
+          elseif isCount(count, "goods count") then
+            StartGoodsMarshal[gamemode][goodname] = count
           end
-          
         end
-      else
-        log(WARNING, string.format("%s is not a valid gamemode", gamemode))
-      end
-    end  
-  end,
-  
-  setStartGold = function(startGold)
-    for gamemode, fairnesses in pairs(startGold) do
-      if GAME_MODE_INDEX[gamemode] ~= nil then
-
-
-        for fairness, playertypes in pairs(fairnesses) do
-
-          if balance[fairness] ~= nil then
-
-            for playertype, count in pairs(playertypes) do
-              if playerTypes[playertype] ~= nil then
-                if tonumber(count) ~= nil then
-                  log(2, "[startGoods] Setting gold: " .. tostring(gamemode) .. " " .. tostring(fairness) .. " " .. tostring(playertype) .. " value: " .. tostring(count))
-                  StartGoldMarshal[gamemode][fairness][playertype] = count
-                else
-                  log(WARNING, string.format("%s is not a valid gold count", count))
-                end
-              else
-                log(WARNING, string.format("%s is not a valid player type", playertype))
-              end
-            end
-          else
-            log(WARNING, string.format("%s is not a valid fairness level", fairness))
-          end
-
-        end
-
-      else
-        log(WARNING, string.format("%s is not a valid gamemode", gamemode))
       end
     end
   end,
   
-  resetStartGoods = function() core.writeBytes(addr_StartGoods, vanillaStartGoods) end,
+  setStartGold = function(startGold)
+    if not isTable(startGold, "gold") or not bindGold() then return end
+    for gamemode, fairnesses in pairs(startGold) do
+      if GAME_MODE_INDEX[gamemode] == nil then
+        log(WARNING, tostring(gamemode) .. " is not a valid gold game mode")
+      elseif isTable(fairnesses, "gold mode") then
+        for fairness, playertypes in pairs(fairnesses) do
+          if balance[fairness] == nil then
+            log(WARNING, tostring(fairness) .. " is not a valid gold fairness level")
+          elseif isTable(playertypes, "gold fairness level") then
+            for playertype, count in pairs(playertypes) do
+              if playerTypes[playertype] == nil then
+                log(WARNING, tostring(playertype) .. " is not a valid player type")
+              elseif isCount(count, "gold count") then
+                StartGoldMarshal[gamemode][fairness][playertype] = count
+              end
+            end
+          end
+        end
+      end
+    end
+  end,
+  
+  resetStartGoods = function()
+    if addr_StartGoods then core.writeBytes(addr_StartGoods, vanillaStartGoods) end
+  end,
   
   
   getStartGood = function(gamemode, goodname)
-    return StartGoodsMarshal[gamemode][goodname]
+    if bindGoods() then return StartGoodsMarshal[gamemode][goodname] end
   end,
 
   setStartGood = function(gamemode, goodname, goodcount)
-    StartGoodsMarshal[gamemode][goodname] = goodcount
+    if bindGoods() and isCount(goodcount, "goods count") then
+      StartGoodsMarshal[gamemode][goodname] = goodcount
+    end
   end,
 }

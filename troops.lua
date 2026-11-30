@@ -47,32 +47,39 @@ local vanillaStartTroops = {}
 
 --[[ Addresses and Hooks ]]--
 
-local ptrStartTroopsArray = core.AOBScan("8d bf ? ? ? ? c7 44 24 1c 14", 0x400000)
-if ptrStartTroopsArray == nil then
-  log(ERROR, "'aiSwapper' was unable to find the start of the start troops array.")
-  error("'aiSwapper' can not be initialized.")
-end
-ptrStartTroopsArray = core.readInteger(ptrStartTroopsArray + 2) + 0x140 -- uses a fixed offset
-
+local ptrStartTroopsArray
 
 local function getModeAddress(aiIndex, modeIndex)
   return ptrStartTroopsArray + (aiIndex * 60 + modeIndex * 20) * 4
 end
 
-
--- load vanilla values: human: 17-18
-for aiIndex = 17, 18 do
-  vanillaStartTroops[aiIndex] = {}
-  for modeName, modeIndex in pairs(GAME_MODE_INDEX) do
-    local startTroopInts = {}
-    local startAddr = getModeAddress(aiIndex, modeIndex)
-    for startTroopsIndex = 0, 19 do
-      startTroopInts[startTroopsIndex] = core.readInteger(startAddr + startTroopsIndex * 4)
-    end
-    vanillaStartTroops[aiIndex][modeIndex] = startTroopInts
+local function bindTroops()
+  if ptrStartTroopsArray then return true end
+  local ok, site = pcall(core.AOBScan, "8D BF ? ? ? ? C7 44 24 1C 14")
+  if not ok then
+    log(ERROR, "Start Resources troops are off: not found")
+    return false
   end
+  local address = core.readInteger(site + 2) + 0x140
+  local last = address + ((18 * 60 + 2 * 20 + 19) * 4)
+  if not core.matchesAOB("? ? ? ?", last) then
+    log(ERROR, "Start Resources troops are off: troops table is outside the game image.")
+    return false
+  end
+  ptrStartTroopsArray = address
+  for aiIndex = 17, 18 do
+    vanillaStartTroops[aiIndex] = {}
+    for _, modeIndex in pairs(GAME_MODE_INDEX) do
+      local counts = {}
+      local address = getModeAddress(aiIndex, modeIndex)
+      for index = 0, 19 do
+        counts[index] = core.readInteger(address + index * 4)
+      end
+      vanillaStartTroops[aiIndex][modeIndex] = counts
+    end
+  end
+  return true
 end
-
 
 --[[ Functions ]]--
 
@@ -82,7 +89,7 @@ local function resolveLordType(lordType)
   elseif lordType == "arabian" then
     return 19 - 1
   else
-    log(ERROR, "Cannot resolve lord type. Assuming Crusader. Lord type was: " .. tostring(lordType))
+    log(WARNING, "Unknown Start Resources lord type; using Crusader: " .. tostring(lordType))
     
     return 18-1
   end  
@@ -98,6 +105,7 @@ local function setStartTroopsForMode(aiIndex, modeIndex, valueTable)
 end
 
 local function resetStartTroops(lordType)
+  if not bindTroops() then return end
   local indexToReset = resolveLordType(lordType)
 
   setStartTroopsForMode(indexToReset, GAME_MODE_INDEX.normal, nil)
@@ -105,7 +113,7 @@ local function resetStartTroops(lordType)
   setStartTroopsForMode(indexToReset, GAME_MODE_INDEX.deathmatch, nil)
 end
 
-local function resolveValueTable(source)
+local function resolveValueTable(source, defaults)
   local valueTable = {
     [0] = 0,
     [1] = 0,
@@ -133,6 +141,12 @@ local function resolveValueTable(source)
     local troopIndex = START_TROOPS_INDEX[troopName]
     if troopIndex == nil then
       log(WARNING, string.format("Unable to resolve start troop name: '%s'. Ignored.", troopName))
+    elseif type(troopValue) ~= "number" then
+      log(ERROR, "Start Resources troop count for " .. troopName .. " must be a number.")
+      valueTable[troopIndex] = defaults[troopIndex]
+    elseif not math.tointeger(troopValue) or troopValue < 0 or troopValue > 1000 then
+      log(WARNING, "Invalid Start Resources troop count for " .. troopName .. "; keeping the game value.")
+      valueTable[troopIndex] = defaults[troopIndex]
     else
       valueTable[troopIndex] = troopValue
     end
@@ -144,20 +158,32 @@ end
 
 local function setStartTroops(lordType, startTroops)
 
+  if type(startTroops) ~= "table" then
+    log(ERROR, "Start Resources lord troops must be a table.")
+    return
+  end
+  if not bindTroops() then return end
   local indexToReplace = resolveLordType(lordType)
 
   for modeName, modeTable in pairs(startTroops) do
     local modeIndex = GAME_MODE_INDEX[modeName]
     if modeIndex == nil then
       log(WARNING, string.format("Unable to resolve start troop game mode: '%s'. Ignored.", modeName))
+    elseif type(modeTable) ~= "table" then
+      log(ERROR, "Start Resources troop mode " .. modeName .. " must be a table.")
     else
-      setStartTroopsForMode(indexToReplace, modeIndex, resolveValueTable(modeTable))
+      setStartTroopsForMode(indexToReplace, modeIndex, resolveValueTable(modeTable, vanillaStartTroops[indexToReplace][modeIndex]))
     end
   end
 
 end
 
 local function setStartTroopsFromConfig(startTroops)
+  if type(startTroops) ~= "table" then
+    log(ERROR, "Start Resources troops must be a table.")
+    return
+  end
+  if not bindTroops() then return end
   for lordType, troops in pairs(startTroops) do
     log(VERBOSE, "Setting start troops for lord type " .. tostring(lordType))
     setStartTroops(lordType, troops)
